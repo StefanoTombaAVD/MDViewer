@@ -64,8 +64,27 @@ function ensureInitialized() {
   initializedTheme = theme;
 }
 
+const sources = new WeakMap<Element, string>();
+
+/** Original Mermaid source of a rendered `[data-mermaid]` block. */
+export function mermaidSource(block: Element): string | undefined {
+  return sources.get(block);
+}
+
+/** Renders `source` to an SVG string with a fresh id (used by the full-screen viewer). */
+export async function renderMermaidSvg(source: string): Promise<string> {
+  ensureInitialized();
+  const id = `mermaid-${++counter}`;
+  try {
+    return (await mermaid.render(id, source)).svg;
+  } finally {
+    document.getElementById(`d${id}`)?.remove();
+  }
+}
+
 /**
  * Renders every `[data-mermaid]` block inside `container`.
+ * The SVG is placed in `.mermaid-viewport > .mermaid-canvas` so it can be zoomed and panned.
  * `isStale` lets the caller abort when a newer render has started.
  */
 export async function renderMermaidBlocks(container: HTMLElement, isStale: () => boolean): Promise<void> {
@@ -80,8 +99,15 @@ export async function renderMermaidBlocks(container: HTMLElement, isStale: () =>
     try {
       const { svg, bindFunctions } = await mermaid.render(id, source);
       if (isStale()) return;
-      block.innerHTML = svg;
+      const viewport = document.createElement("div");
+      viewport.className = "mermaid-viewport";
+      const canvas = document.createElement("div");
+      canvas.className = "mermaid-canvas";
+      canvas.innerHTML = svg;
+      viewport.append(canvas);
+      block.replaceChildren(viewport);
       block.classList.add("rendered");
+      sources.set(block, source);
       bindFunctions?.(block);
     } catch (e) {
       if (isStale()) return;

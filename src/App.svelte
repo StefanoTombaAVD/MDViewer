@@ -9,6 +9,7 @@
   import type { Graph, WorkspaceInfo } from "./lib/api";
   import { api, errorMessage } from "./lib/api";
   import { hasScheme, relativePath, samePath } from "./lib/paths";
+  import { detectEol, fromLf, toLf, type Eol } from "./lib/text";
   import Editor from "./components/Editor.svelte";
   import Preview from "./components/Preview.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -34,6 +35,8 @@
   let currentPath = $state<string | null>(null);
   let content = $state("");
   let savedContent = $state("");
+  /** Line ending of the file on disk; `content` always uses LF like the editor. */
+  let eol: Eol = "\n";
   let mode = $state<Mode>("view");
   let sidebarWidth = $state(270);
   let toast = $state<{ text: string; kind: "notice" | "error" } | null>(null);
@@ -67,14 +70,24 @@
     graph = await api.linkGraph();
   }
 
+  /** Reads a file normalized to LF, so CodeMirror's normalization never marks it as modified. */
+  async function readDocument(path: string): Promise<{ text: string; eol: Eol }> {
+    const raw = await api.readFile(path);
+    return { text: toLf(raw), eol: detectEol(raw) };
+  }
+
+  function loadDocument(path: string | null, doc: { text: string; eol: Eol } | null) {
+    currentPath = path;
+    content = doc?.text ?? "";
+    savedContent = content;
+    eol = doc?.eol ?? "\n";
+  }
+
   async function openFile(path: string): Promise<boolean> {
     if (samePath(path, currentPath)) return true;
     if (!(await confirmDiscard())) return false;
     try {
-      const next = await api.readFile(path);
-      currentPath = path;
-      content = next;
-      savedContent = next;
+      loadDocument(path, await readDocument(path));
       return true;
     } catch (e) {
       notify(errorMessage(e), "error");
@@ -99,16 +112,9 @@
     try {
       const info = await api.openWorkspace(path);
       workspace = info;
-      currentPath = null;
-      content = "";
-      savedContent = "";
+      loadDocument(null, null);
       const entry = preferredEntry(info);
-      if (entry) {
-        const next = await api.readFile(entry);
-        currentPath = entry;
-        content = next;
-        savedContent = next;
-      }
+      if (entry) loadDocument(entry, await readDocument(entry));
       await loadGraph();
       if (info.truncated) notify("La cartella contiene troppi file; sono stati mostrati i primi disponibili.");
     } catch (e) {
@@ -131,7 +137,7 @@
   async function save() {
     if (!currentPath || !dirty) return;
     try {
-      await api.writeFile(currentPath, content);
+      await api.writeFile(currentPath, fromLf(content, eol));
       savedContent = content;
       await loadGraph();
       notify("File salvato.");
@@ -149,16 +155,11 @@
       graph = await api.linkGraph();
       if (previousPath && info.files.some((path) => samePath(path, previousPath))) {
         if (!dirty) {
-          const disk = await api.readFile(previousPath);
-          if (disk !== content) {
-            content = disk;
-            savedContent = disk;
-          }
+          const disk = await readDocument(previousPath);
+          if (disk.text !== content || disk.eol !== eol) loadDocument(previousPath, disk);
         }
       } else if (!dirty) {
-        currentPath = null;
-        content = "";
-        savedContent = "";
+        loadDocument(null, null);
       }
       notify("Area di lavoro aggiornata.");
     } catch (e) {
@@ -174,11 +175,7 @@
       graph = await api.linkGraph();
       if (!currentPath) return;
       if (!info.files.some((path) => samePath(path, currentPath))) {
-        if (!dirty) {
-          currentPath = null;
-          content = "";
-          savedContent = "";
-        }
+        if (!dirty) loadDocument(null, null);
         return;
       }
       const touched = changed.length === 0 || changed.some((path) => samePath(path, currentPath));
@@ -187,11 +184,13 @@
         notify("Il file è stato modificato esternamente.");
         return;
       }
-      const disk = await api.readFile(currentPath);
-      if (disk !== content) {
-        content = disk;
-        savedContent = disk;
+      const path = currentPath;
+      const disk = await readDocument(path);
+      if (disk.text !== content) {
+        loadDocument(path, disk);
         notify("Il file è stato aggiornato dal disco.");
+      } else {
+        eol = disk.eol;
       }
     } catch (e) {
       notify(errorMessage(e), "error");

@@ -6,6 +6,7 @@
   import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
   import { languages } from "@codemirror/language-data";
   import { tags as t } from "@lezer/highlight";
+  import { toLf } from "../lib/text";
 
   interface Props {
     value: string;
@@ -141,7 +142,7 @@
       // New document: fresh state so undo history does not leak between files.
       loadedKey = key;
       view.setState(EditorState.create({ doc: v, extensions: extensions() }));
-    } else if (v !== view.state.doc.toString()) {
+    } else if (toLf(v) !== view.state.doc.toString()) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: v } });
     }
   });
