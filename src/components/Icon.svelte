@@ -8,6 +8,8 @@
   const FILE_FOLD = "M14 3v4a1 1 0 0 0 1 1h4";
 
   export const ICONS = {
+    menu: ["M4 7h16", "M4 12h16", "M4 17h16"],
+    clock: [circle(12, 12, 8.5), "M12 7.5V12l3 2"],
     file: [FILE_OUTLINE, FILE_FOLD],
     "file-text": [FILE_OUTLINE, FILE_FOLD, "M9 13h6", "M9 17h4"],
     markdown: [rect(2.5, 5.5, 19, 13, 2.5), "M6 15V9l2.5 3L11 9v6", "M16.5 9v6", "M14.5 13l2 2 2-2"],

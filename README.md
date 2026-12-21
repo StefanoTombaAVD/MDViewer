@@ -6,6 +6,8 @@ Visualizzatore ed editor desktop di file Markdown, realizzato con **Rust + Tauri
 
 - Apertura di un **singolo file** o di una **cartella**: i file disponibili sono elencati nella barra laterale sinistra.
   Aprendo un singolo file vengono inclusi anche i file Markdown raggiungibili tramite i suoi collegamenti.
+- Menu **☰** nella barra degli strumenti con *Apri file* (Ctrl+O), *Apri cartella* (Ctrl+Maiusc+O) e il
+  sottomenu **Apri recenti** con gli ultimi 10 file o cartelle, proposti anche nella schermata di benvenuto.
 - Modalità **Modifica**, **Anteprima** e **Affiancato** (editor e anteprima con scorrimento sincronizzato).
 - Rendering di diagrammi **Mermaid**, immagini locali, link standard e wiki-link (`[[nota]]`).
   I diagrammi si ingrandiscono in linea (pulsanti +/− o Ctrl+rotellina, trascinamento per spostarsi)
