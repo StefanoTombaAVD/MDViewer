@@ -1,18 +1,12 @@
-<script lang="ts" module>
-  import cytoscape from "cytoscape";
-  import fcose from "cytoscape-fcose";
-  import dagre from "cytoscape-dagre";
-
-  cytoscape.use(fcose);
-  cytoscape.use(dagre);
-</script>
-
 <script lang="ts">
-  import { onDestroy } from "svelte";
-  import type { Core, ElementsDefinition, NodeSingular, StylesheetJson } from "cytoscape";
-  import type { Graph, GraphEdge } from "../lib/api";
+  import { onDestroy, untrack } from "svelte";
+  import cytoscape from "cytoscape";
+  import type { Core, EdgeDefinition, NodeDefinition, StylesheetJson } from "cytoscape";
+  import type { Graph, GraphEdge, GraphNode } from "../lib/api";
   import { groupByFolder } from "../lib/folders";
-  import { samePath } from "../lib/paths";
+  import { linkTree, neighbourhood, pathKey } from "../lib/graphIndex";
+  import { hashString, layoutKey, type LayoutRequest, type Positions } from "../lib/layout";
+  import { requestLayout, type LayoutJob } from "../lib/layoutClient";
   import Icon from "./Icon.svelte";
 
   interface Props {
@@ -30,6 +24,14 @@
   const GROUP_FOLDERS_KEY = "mdviewer.groupFolders";
   let groupFolders = $state(localStorage.getItem(GROUP_FOLDERS_KEY) !== "false");
   let stats = $state({ nodes: 0, edges: 0 });
+  /** A layout is being computed and nothing up to date is on screen yet. */
+  let computing = $state(false);
+  /** A draft layout is shown while the final one is being computed. */
+  let refining = $state(false);
+
+  /** Above this many elements, rendering trades some polish for speed. */
+  const LARGE_ELEMENTS = 900;
+  const HUGE_EDGES = 2500;
 
   function toggleGroupFolders() {
     groupFolders = !groupFolders;
@@ -42,73 +44,44 @@
     return palette[name] || fallback;
   }
 
-  function graphElements(): ElementsDefinition {
-    if (!graph) return { nodes: [], edges: [] };
-    if (depth === "all" || !currentPath) {
-      return {
-        nodes: graph.nodes.map((node) => ({ data: { ...node } })),
-        edges: graph.edges.map((edge) => ({ data: { ...edge, id: `${encodeURIComponent(edge.source)}->${encodeURIComponent(edge.target)}` } })),
-      };
-    }
+  interface Selection {
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+  }
 
-    const maxDepth = Number(depth);
-    const allowed = new Set<string>([currentPath]);
-    let frontier = [currentPath];
-    for (let hop = 0; hop < maxDepth; hop += 1) {
-      const next: string[] = [];
-      for (const edge of graph.edges) {
-        if (frontier.some((id) => samePath(edge.source, id))) next.push(edge.target);
-        if (frontier.some((id) => samePath(edge.target, id))) next.push(edge.source);
-      }
-      frontier = [...new Set(next.filter((id) => !allowed.has(id)))];
-      frontier.forEach((id) => allowed.add(id));
-      if (frontier.length === 0) break;
-    }
+  function graphSelection(source: Graph): Selection {
+    if (depth === "all" || !currentPath) return { nodes: source.nodes, edges: source.edges };
+    const allowed = neighbourhood(source, currentPath, Number(depth));
     return {
-      nodes: graph.nodes.filter((node) => allowed.has(node.id)).map((node) => ({ data: { ...node } })),
-      edges: graph.edges
-        .filter((edge) => allowed.has(edge.source) && allowed.has(edge.target))
-        .map((edge) => ({ data: { ...edge, id: `${encodeURIComponent(edge.source)}->${encodeURIComponent(edge.target)}` } })),
+      nodes: source.nodes.filter((node) => allowed.has(pathKey(node.id))),
+      edges: source.edges.filter((edge) => allowed.has(pathKey(edge.source)) && allowed.has(pathKey(edge.target))),
     };
   }
 
-  function treeElements(): ElementsDefinition {
-    if (!graph || !currentPath) return { nodes: [], edges: [] };
-    const included = new Set<string>([currentPath]);
-    const edges: GraphEdge[] = [];
-    const queue = [currentPath];
-    while (queue.length) {
-      const from = queue.shift()!;
-      const candidates = graph.edges.filter((edge) =>
-        direction === "out" ? samePath(edge.source, from) : samePath(edge.target, from)
-      );
-      for (const edge of candidates) {
-        const next = direction === "out" ? edge.target : edge.source;
-        if (included.has(next)) continue;
-        included.add(next);
-        edges.push(edge);
-        queue.push(next);
-      }
-    }
-    return {
-      nodes: graph.nodes.filter((node) => included.has(node.id)).map((node) => ({ data: { ...node } })),
-      edges: edges.map((edge) => {
-        const source = direction === "out" ? edge.source : edge.target;
-        const target = direction === "out" ? edge.target : edge.source;
-        return { data: { ...edge, source, target, id: `${encodeURIComponent(source)}->${encodeURIComponent(target)}` } };
-      }),
-    };
+  function treeSelection(source: Graph): Selection {
+    if (!currentPath) return { nodes: [], edges: [] };
+    const { keys, edges } = linkTree(source, currentPath, direction);
+    return { nodes: source.nodes.filter((node) => keys.has(pathKey(node.id))), edges };
   }
 
+  const labelWidths = new Map<string, number>();
   let measureContext: CanvasRenderingContext2D | null = null;
   function labelWidth(label: string, font: string): number {
+    const cacheKey = `${font}\n${label}`;
+    let width = labelWidths.get(cacheKey);
+    if (width !== undefined) return width;
     measureContext ??= document.createElement("canvas").getContext("2d");
-    if (!measureContext) return label.length * 7;
-    measureContext.font = `600 12px ${font}`;
-    return measureContext.measureText(label).width;
+    if (measureContext) {
+      measureContext.font = `600 12px ${font}`;
+      width = measureContext.measureText(label).width;
+    } else {
+      width = label.length * 7;
+    }
+    labelWidths.set(cacheKey, width);
+    return width;
   }
 
-  function styles(): StylesheetJson {
+  function styles(large: boolean): StylesheetJson {
     const fg = cssColor("fg", "#1a1d24");
     const muted = cssColor("fg-muted", "#5b6472");
     const subtle = cssColor("fg-subtle", "#8a92a0");
@@ -121,12 +94,14 @@
     const outside = cssColor("graph-outside", "#0d9488");
     const font = cssColor("font-ui", "system-ui, sans-serif");
     const tree = mode === "tree";
+    const nodeTransition = large ? {} : { "transition-property": "opacity, border-color, border-width, background-color", "transition-duration": 150 };
+    const edgeTransition = large ? {} : { "transition-property": "opacity, line-color, target-arrow-color", "transition-duration": 150 };
 
     const nodeBase = tree
       ? {
           shape: "round-rectangle",
           "corner-radius": 8,
-          width: (node: NodeSingular) => Math.min(220, Math.max(64, labelWidth(String(node.data("label") ?? ""), font) + 30)),
+          width: "data(w)",
           height: 32,
           "text-valign": "center",
           "text-halign": "center",
@@ -135,16 +110,20 @@
         }
       : {
           shape: "ellipse",
-          width: "mapData(deg, 0, 10, 16, 36)",
-          height: "mapData(deg, 0, 10, 16, 36)",
+          width: "data(size)",
+          height: "data(size)",
           "text-valign": "bottom",
           "text-halign": "center",
           "text-margin-y": 6,
           "text-max-width": "150px",
-          "text-background-color": bg,
-          "text-background-opacity": 0.82,
-          "text-background-padding": "2px",
-          "text-background-shape": "round-rectangle",
+          ...(large
+            ? {}
+            : {
+                "text-background-color": bg,
+                "text-background-opacity": 0.82,
+                "text-background-padding": "2px",
+                "text-background-shape": "round-rectangle",
+              }),
           "font-weight": 500,
         };
 
@@ -159,14 +138,13 @@
           "font-family": font,
           "font-size": 12,
           "text-wrap": "ellipsis",
-          "min-zoomed-font-size": 7,
+          "min-zoomed-font-size": large ? 10 : 7,
           "background-color": tint,
           "border-width": 1.5,
           "border-color": accent,
           "border-opacity": 0.6,
           "overlay-opacity": 0,
-          "transition-property": "opacity, border-color, border-width, background-color",
-          "transition-duration": 150,
+          ...nodeTransition,
         },
       },
       {
@@ -241,13 +219,14 @@
           "arrow-scale": 0.9,
           ...(tree
             ? { "curve-style": "taxi", "taxi-direction": "downward", "taxi-turn": "50%", "taxi-radius": 10 }
-            : { "curve-style": "unbundled-bezier", "control-point-distances": [16], "control-point-weights": [0.5] }),
+            : large
+              ? { "curve-style": "straight" }
+              : { "curve-style": "unbundled-bezier", "control-point-distances": [16], "control-point-weights": [0.5] }),
           "source-distance-from-node": 2,
           "target-distance-from-node": 3,
           opacity: 0.55,
           "overlay-opacity": 0,
-          "transition-property": "opacity, line-color, target-arrow-color",
-          "transition-duration": 150,
+          ...edgeTransition,
         },
       },
       { selector: "edge[count > 1]", style: { "line-color": muted, "target-arrow-color": muted, opacity: 0.7 } },
@@ -256,93 +235,196 @@
     ] as StylesheetJson;
   }
 
-  function draw() {
-    if (!host) return;
+  interface Scene {
+    nodes: NodeDefinition[];
+    edges: EdgeDefinition[];
+    request: LayoutRequest;
+    layoutKey: string;
+    /** Identifies everything drawn except the highlighted current file. */
+    key: string;
+    large: boolean;
+    huge: boolean;
+  }
+
+  function buildScene(source: Graph): Scene {
+    const tree = mode === "tree";
+    const selection = tree ? treeSelection(source) : graphSelection(source);
+    const font = cssColor("font-ui", "system-ui, sans-serif");
+    const degree = new Map<string, number>();
+    for (const edge of selection.edges) {
+      degree.set(edge.source, (degree.get(edge.source) ?? 0) + 1);
+      degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
+    }
+    const grouping = groupFolders ? groupByFolder(selection.nodes) : { folders: [], parentOf: new Map<string, string>() };
+
+    const layoutNodes: LayoutRequest["nodes"] = grouping.folders.map((folder) => ({ id: folder.id, parent: folder.parent, w: 1, h: 1, folder: true }));
+    const nodes: NodeDefinition[] = grouping.folders.map((folder) => ({
+      data: { id: folder.id, label: folder.label, rel: folder.path, kind: "folder", parent: folder.parent },
+      classes: "folder",
+    }));
+    for (const node of selection.nodes) {
+      const deg = degree.get(node.id) ?? 0;
+      const parent = grouping.parentOf.get(node.id);
+      const text = labelWidth(node.label, font);
+      let w: number;
+      let h: number;
+      const data: Record<string, unknown> = { ...node, deg };
+      if (parent) data.parent = parent;
+      if (tree) {
+        w = Math.round(Math.min(220, Math.max(64, text + 30)));
+        h = 32;
+        data.w = w;
+      } else {
+        const size = 16 + Math.min(deg, 10) * 2;
+        data.size = size;
+        // Room for the label drawn below the node.
+        w = Math.round(Math.max(size, Math.min(150, text) + 8));
+        h = size + 26;
+      }
+      layoutNodes.push({ id: node.id, parent, w, h });
+      nodes.push({ data, classes: "doc" });
+    }
+    const edges: EdgeDefinition[] = selection.edges.map((edge) => ({
+      data: { ...edge, id: `${encodeURIComponent(edge.source)}->${encodeURIComponent(edge.target)}` },
+    }));
+
+    const request: LayoutRequest = {
+      algorithm: tree ? (grouping.folders.length > 0 ? "dagre" : "breadthfirst") : "fcose",
+      nodes: layoutNodes,
+      edges: selection.edges.map(({ source, target }) => ({ source, target })),
+      roots: tree && selection.nodes.length > 0 ? [selection.nodes.find((node) => pathKey(node.id) === pathKey(currentPath ?? ""))?.id ?? ""] : undefined,
+    };
+    const large = nodes.length + edges.length > LARGE_ELEMENTS;
+    const key = layoutKey(request);
+    const look = hashString(
+      JSON.stringify([mode, large, palette, selection.nodes.map((node) => [node.label, node.kind]), selection.edges.map((edge) => edge.count)])
+    );
+    return { nodes, edges, request, layoutKey: key, key: `${key}|${look}`, large, huge: edges.length > HUGE_EDGES };
+  }
+
+  let job: LayoutJob | null = null;
+  let drawnKey = "";
+  let drawToken = 0;
+  /** The user panned or zoomed: a refined layout must not reset their view. */
+  let userMoved = false;
+
+  function markCurrent() {
+    if (!cy) return;
+    const key = currentPath ? pathKey(currentPath) : null;
+    cy.batch(() => {
+      cy!.nodes(".current").removeClass("current");
+      if (key) cy!.nodes(".doc").filter((node) => pathKey(node.id()) === key).addClass("current");
+    });
+  }
+
+  function clear() {
     cy?.destroy();
     cy = undefined;
+    drawnKey = "";
     stats = { nodes: 0, edges: 0 };
-    if (!graph || graph.nodes.length === 0) return;
-    const elements = mode === "tree" ? treeElements() : graphElements();
-    const degree = new Map<string, number>();
-    for (const edge of elements.edges) {
-      degree.set(edge.data.source, (degree.get(edge.data.source) ?? 0) + 1);
-      degree.set(edge.data.target, (degree.get(edge.data.target) ?? 0) + 1);
-    }
-    for (const node of elements.nodes) {
-      node.data.deg = degree.get(node.data.id ?? "") ?? 0;
-      node.classes = currentPath && samePath(node.data.id ?? "", currentPath) ? "doc current" : "doc";
-    }
-    let grouped = false;
-    if (groupFolders) {
-      const { folders, parentOf } = groupByFolder(elements.nodes.map((node) => node.data as { id: string; rel: string; kind: string }));
-      for (const node of elements.nodes) {
-        const parent = parentOf.get(node.data.id ?? "");
-        if (parent) node.data.parent = parent;
-      }
-      // Folder boxes go first so that compound parents exist before their children.
-      elements.nodes.unshift(
-        ...folders.map((folder) => ({ data: { id: folder.id, label: folder.label, rel: folder.path, kind: "folder", parent: folder.parent, deg: 0 }, classes: "folder" }))
-      );
-      grouped = folders.length > 0;
-    }
+    computing = false;
+    refining = false;
+  }
+
+  function mount(scene: Scene, positions: Positions) {
+    cy?.destroy();
+    const nodes = scene.nodes.map((node) => {
+      const position = positions[node.data.id ?? ""];
+      return position ? { ...node, position: { ...position } } : node;
+    });
     cy = cytoscape({
       container: host,
-      elements,
-      style: styles(),
+      elements: { nodes, edges: scene.edges },
+      style: styles(scene.large),
+      layout: { name: "preset", fit: false },
       autounselectify: true,
       boxSelectionEnabled: false,
-      minZoom: 0.15,
+      // Low enough for "Adatta" to show large folders whole.
+      minZoom: 0.03,
       maxZoom: 1.25,
       wheelSensitivity: 0.3,
+      textureOnViewport: scene.large,
+      hideEdgesOnViewport: scene.huge,
+      motionBlur: false,
+      pixelRatio: scene.huge ? 1 : "auto",
     });
-    // Roots are passed as a collection: selector strings break on Windows paths with backslashes.
-    const roots = cy.nodes(".current");
-    const layout = grouped
-      ? mode === "tree"
-        ? { name: "dagre", rankDir: "TB", nodeSep: 28, rankSep: 64, edgeSep: 12 }
-        : {
-            name: "fcose",
-            animate: false,
-            quality: "proof",
-            randomize: true,
-            nodeRepulsion: () => 9000,
-            idealEdgeLength: () => 90,
-            edgeElasticity: () => 0.3,
-            nestingFactor: 0.4,
-            gravity: 0.3,
-            gravityCompound: 1.2,
-            numIter: 2500,
-            tile: true,
-            tilingPaddingVertical: 18,
-            tilingPaddingHorizontal: 18,
-          }
-      : mode === "tree"
-        ? { name: "breadthfirst", directed: true, roots: roots.nonempty() ? roots : undefined, spacingFactor: 1.1 }
-        : { name: "cose", animate: false, nodeRepulsion: () => 400000, idealEdgeLength: () => 90, edgeElasticity: () => 100, gravity: 40, numIter: 2000 };
-    cy.layout({ ...layout, nodeDimensionsIncludeLabels: true, fit: true, padding: 48 } as cytoscape.LayoutOptions).run();
+    cy.fit(undefined, 48);
     cy.maxZoom(3);
-    const docs = cy.nodes(".doc");
-    stats = { nodes: docs.length, edges: cy.edges().length };
+    drawnKey = scene.key;
+    userMoved = false;
+    markCurrent();
+    stats = { nodes: scene.nodes.length - cy.nodes(".folder").length, edges: scene.edges.length };
+
     cy.on("tap", "node.doc", (event) => {
-      const path = event.target.id();
-      const node = graph.nodes.find((candidate) => samePath(candidate.id, path));
-      if (node && node.kind !== "missing") onopen(path);
+      if (event.target.data("kind") !== "missing") onopen(event.target.id());
     });
     cy.on("mouseover", "node.doc", (event) => {
       const neighbourhood = event.target.closedNeighborhood();
-      cy!.elements().not(".folder").addClass("dimmed");
-      neighbourhood.removeClass("dimmed").addClass("hover-neighbour");
+      cy!.batch(() => {
+        cy!.elements().not(".folder").addClass("dimmed");
+        neighbourhood.removeClass("dimmed").addClass("hover-neighbour");
+      });
       host.style.cursor = event.target.data("kind") === "missing" ? "not-allowed" : "pointer";
     });
     cy.on("mouseout", "node.doc", () => {
-      cy?.elements().removeClass("dimmed hover-neighbour");
+      cy?.batch(() => cy!.elements(".dimmed, .hover-neighbour").removeClass("dimmed hover-neighbour"));
       host.style.cursor = "";
+    });
+  }
+
+  function applyRefined(scene: Scene, positions: Positions) {
+    if (!cy) return;
+    const fitView = !userMoved;
+    if (fitView) cy.maxZoom(1.25);
+    cy.nodes(".doc")
+      .layout({
+        name: "preset",
+        positions: (node: cytoscape.NodeSingular) => positions[node.id()] ?? node.position(),
+        fit: fitView,
+        padding: 48,
+        animate: !scene.large,
+        animationDuration: 320,
+        animationEasing: "ease-out-cubic",
+      } as cytoscape.LayoutOptions)
+      .run();
+    cy.maxZoom(3);
+  }
+
+  function draw() {
+    const token = ++drawToken;
+    job?.cancel();
+    job = null;
+    if (!host) return;
+    if (!graph || graph.nodes.length === 0) return clear();
+    const scene = buildScene(graph);
+    if (scene.nodes.length === 0) return clear();
+    if (cy && scene.key === drawnKey) {
+      // Same diagram (e.g. graph reloaded after a save, or another file opened in the full graph).
+      markCurrent();
+      return;
+    }
+    computing = true;
+    refining = false;
+    let shown = false;
+    job = requestLayout(scene.layoutKey, scene.request, (positions, final) => {
+      if (token !== drawToken) return;
+      if (shown) applyRefined(scene, positions);
+      else mount(scene, positions);
+      shown = true;
+      computing = false;
+      refining = !final;
+      if (final) job = null;
     });
   }
 
   function fit() {
     if (!cy) return;
     cy.animate({ fit: { eles: cy.elements(), padding: 40 } }, { duration: 260, easing: "ease-out-cubic" });
+  }
+
+  function readPalette() {
+    const style = getComputedStyle(document.documentElement);
+    palette = Object.fromEntries(PALETTE_TOKENS.map((name) => [name, style.getPropertyValue(`--${name}`).trim()]));
   }
 
   $effect(() => {
@@ -352,22 +434,38 @@
     void depth;
     void direction;
     void groupFolders;
+    untrack(draw);
+  });
+
+  $effect(() => {
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const readPalette = () => {
-      const style = getComputedStyle(document.documentElement);
-      palette = Object.fromEntries(PALETTE_TOKENS.map((name) => [name, style.getPropertyValue(`--${name}`).trim()]));
+    const onThemeChange = () => {
+      readPalette();
+      labelWidths.clear();
       draw();
     };
-    readPalette();
-    media.addEventListener("change", readPalette);
+    media.addEventListener("change", onThemeChange);
+    return () => media.removeEventListener("change", onThemeChange);
+  });
+
+  $effect(() => {
+    const onUserMove = () => (userMoved = true);
+    host.addEventListener("wheel", onUserMove, { passive: true });
+    host.addEventListener("pointerdown", onUserMove);
     return () => {
-      media.removeEventListener("change", readPalette);
-      cy?.destroy();
-      cy = undefined;
+      host.removeEventListener("wheel", onUserMove);
+      host.removeEventListener("pointerdown", onUserMove);
     };
   });
 
-  onDestroy(() => cy?.destroy());
+  readPalette();
+
+  onDestroy(() => {
+    drawToken += 1;
+    job?.cancel();
+    cy?.destroy();
+    cy = undefined;
+  });
 </script>
 
 <section class="relations-view" aria-label={mode === "graph" ? "Grafo delle relazioni" : "Albero dei collegamenti"}>
@@ -422,6 +520,15 @@
     </div>
   </div>
   <div class="relations-stage" bind:this={host}></div>
+  {#if computing}
+    <div class="relations-loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>Calcolo del layout…
+    </div>
+  {:else if refining}
+    <div class="relations-refining" role="status">
+      <span class="spinner" aria-hidden="true"></span>Ottimizzazione del layout…
+    </div>
+  {/if}
   {#if mode === "tree" && !currentPath}
     <div class="relations-message">
       <div class="message-card">
@@ -519,6 +626,46 @@
     font-size: var(--text-sm);
     text-align: center;
   }
+  .relations-loading {
+    position: absolute;
+    inset: 46px 0 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    background: color-mix(in srgb, var(--bg) 55%, transparent);
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    pointer-events: none;
+    opacity: 0;
+    animation: relations-fade-in 160ms ease-out 180ms forwards;
+  }
+  .relations-refining {
+    position: absolute;
+    right: 14px;
+    bottom: 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 11px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--bg-elevated);
+    box-shadow: var(--shadow-md);
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    pointer-events: none;
+  }
+  .spinner {
+    width: 14px;
+    height: 14px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: relations-spin 0.8s linear infinite;
+  }
+  @keyframes relations-spin { to { transform: rotate(360deg); } }
+  @keyframes relations-fade-in { to { opacity: 1; } }
   .message-card :global(svg) { margin-bottom: 4px; color: var(--accent); }
   .message-card strong { color: var(--fg); font-size: var(--text-base); }
 

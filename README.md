@@ -12,6 +12,9 @@ Visualizzatore ed editor desktop di file Markdown, realizzato con **Rust + Tauri
   oppure a **schermo intero** con il pulsante *Espandi* o con doppio clic.
 - Vista **Relazioni** tra i file in modalità **Grafo** o **Albero** (collegamenti in uscita/in entrata),
   con i file raggruppati in riquadri tratteggiati per **cartella** (interruttore *Cartelle*).
+  Il layout viene calcolato in background (Web Worker) e memorizzato in cache, quindi l'interfaccia
+  resta reattiva anche con cartelle di centinaia o migliaia di file: sui grafi grandi compare prima
+  una bozza che viene poi rifinita, e il rendering si alleggerisce automaticamente.
 - I file con fine riga Windows (CRLF) vengono salvati mantenendo il formato originale.
 - Pannello *Collegamenti* con link in uscita e backlink del file corrente.
 - Aggiornamento automatico quando i file cambiano su disco, tema chiaro/scuro automatico.

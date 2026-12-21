@@ -15,6 +15,7 @@ export default defineConfig({
     watch: { ignored: ["**/src-tauri/**"] },
   },
   envPrefix: ["VITE_", "TAURI_ENV_*"],
+  worker: { format: "es" },
   build: {
     target: "es2022",
     minify: !process.env.TAURI_ENV_DEBUG ? "oxc" : false,
