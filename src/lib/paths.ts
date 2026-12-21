@@ -33,11 +33,13 @@ export function resolvePath(baseDir: string, rel: string, root: string = baseDir
   const prefixMatch = base.match(/^(\\\\|\/)?/);
   const prefix = prefixMatch?.[1] ? (prefixMatch[1] === "\\\\" ? "\\\\" : "/") : "";
   const parts = base.slice(prefix.length).split(/[\\/]/).filter(Boolean);
+  // Segments `..` may never remove: the drive (`C:`), the UNC `server\share`, or nothing on POSIX.
+  const floor = prefix === "\\\\" ? 2 : /^[a-zA-Z]:$/.test(parts[0] ?? "") ? 1 : 0;
 
   for (const part of rel.split(/[\\/]/)) {
     if (!part || part === ".") continue;
     if (part === "..") {
-      if (parts.length > 1) parts.pop();
+      if (parts.length > floor) parts.pop();
     } else {
       parts.push(part);
     }

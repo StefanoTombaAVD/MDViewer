@@ -414,4 +414,88 @@ mod tests {
         assert!(!has_url_scheme("C:/docs/a.md"));
         assert!(!has_url_scheme("docs/a.md"));
     }
+
+    #[test]
+    fn ignores_links_in_inline_code_images_and_email_autolinks() {
+        let md = "Use `[a](a.md)` or `[[Wiki]]`, not <me@example.com>. ![pic](pic.md) and [b](b.md)";
+        let links: Vec<RawLink> = extract_links(md);
+        assert_eq!(links, vec![RawLink::Standard("b.md".into())]);
+    }
+
+    #[test]
+    fn markdown_extensions_are_matched_case_insensitively() {
+        assert!(is_markdown(Path::new("NOTES.MD")));
+        assert!(is_markdown(Path::new("a/b.Markdown")));
+        assert!(is_markdown(Path::new("c.mkdn")));
+        assert!(!is_markdown(Path::new("d.txt")));
+        assert!(!is_markdown(Path::new("README")));
+        assert!(!is_markdown(Path::new("archive.md.zip")));
+    }
+
+    #[test]
+    fn resolves_angle_bracket_and_encoded_spaces_and_uppercase_names() {
+        let (_tmp, root) = setup();
+        let docs = root.join("docs");
+        fs::write(docs.join("my file.md"), "").unwrap();
+        fs::write(docs.join("NOTES.MD"), "").unwrap();
+        let mut files = all_files(&root);
+        files.extend([docs.join("my file.md"), docs.join("NOTES.MD")]);
+        let r = Resolver::new(&root, &files);
+        let from = docs.join("guide.md");
+
+        assert_eq!(
+            extract_links("[x](<my file.md>)"),
+            vec![RawLink::Standard("my file.md".into())]
+        );
+        let found = |href: &str| r.resolve(&from, &RawLink::Standard(href.into()));
+        assert_eq!(found("my%20file.md"), Some(Target::Found(docs.join("my file.md"))));
+        assert_eq!(found("my file.md"), Some(Target::Found(docs.join("my file.md"))));
+        assert_eq!(found("NOTES.MD?v=2#top"), Some(Target::Found(docs.join("NOTES.MD"))));
+    }
+
+    #[test]
+    fn wiki_links_accept_explicit_extension_and_folder_qualifiers() {
+        let (_tmp, root) = setup();
+        let files = all_files(&root);
+        let r = Resolver::new(&root, &files);
+        let from = root.join("docs").join("sub").join("deep.md");
+
+        let wiki = |t: &str| r.resolve(&from, &RawLink::Wiki(t.into()));
+        assert_eq!(wiki("guide.md"), Some(Target::Found(root.join("docs").join("guide.md"))));
+        assert_eq!(wiki("docs/guide.md#top"), Some(Target::Found(root.join("docs").join("guide.md"))));
+    }
+
+    #[test]
+    fn wiki_stem_fallback_picks_the_shallowest_match() {
+        let (_tmp, root) = setup();
+        fs::create_dir_all(root.join("deep")).unwrap();
+        fs::write(root.join("deep").join("notes.md"), "").unwrap();
+        fs::write(root.join("docs").join("sub").join("notes.md"), "").unwrap();
+        let files = vec![root.join("deep").join("notes.md"), root.join("docs").join("sub").join("notes.md")];
+        let r = Resolver::new(&root, &files);
+
+        let found = r.resolve(&root.join("index.md"), &RawLink::Wiki("notes".into()));
+        assert_eq!(found, Some(Target::Found(root.join("deep").join("notes.md"))));
+    }
+
+    #[test]
+    fn directory_links_resolve_only_to_index_files() {
+        let (_tmp, root) = setup();
+        fs::create_dir_all(root.join("empty")).unwrap();
+        let files = all_files(&root);
+        let r = Resolver::new(&root, &files);
+        let from = root.join("index.md");
+
+        let found = |href: &str| r.resolve(&from, &RawLink::Standard(href.into()));
+        assert_eq!(found("docs"), Some(Target::Found(root.join("docs").join("README.md"))));
+        assert_eq!(found("docs/sub"), None, "directory without an index file");
+        assert_eq!(found("empty"), None);
+        assert_eq!(found("no-extension"), None);
+    }
+
+    #[test]
+    fn normalize_resolves_dot_segments_lexically() {
+        assert_eq!(normalize(Path::new("a/./b/../c.md")), PathBuf::from("a/c.md"));
+        assert_eq!(normalize(Path::new("../x/../y.md")), PathBuf::from("../y.md"));
+    }
 }

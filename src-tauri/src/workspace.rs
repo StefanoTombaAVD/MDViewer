@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::links::{extract_links, is_markdown, path_string, Resolver, Target};
+use crate::links::{extract_links, is_markdown, normalize, path_string, Resolver, Target};
 
 /// Upper bound on the number of files collected, to keep huge folders usable.
 pub const MAX_FILES: usize = 20_000;
@@ -106,7 +106,8 @@ impl Workspace {
         if !is_markdown(path) {
             return false;
         }
-        self.file_set.contains(path) || (self.kind == WorkspaceKind::Folder && path.starts_with(&self.root))
+        let path = normalize(path);
+        self.file_set.contains(&path) || (self.kind == WorkspaceKind::Folder && path.starts_with(&self.root))
     }
 
     pub fn info(&self) -> WorkspaceInfo {
@@ -305,5 +306,63 @@ mod tests {
         fs::write(root.join("a.txt"), "").unwrap();
         assert!(Workspace::open(&root.join("a.txt")).is_err());
         assert!(Workspace::open(&root.join("nope.md")).is_err());
+    }
+
+    #[test]
+    fn allows_rejects_parent_segments_that_escape_the_folder() {
+        let (_t, root) = tmp();
+        let docs = root.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("a.md"), "").unwrap();
+        let ws = Workspace::open(&docs).unwrap();
+
+        assert!(ws.allows(&docs.join("nested").join("ok.md")));
+        assert!(!ws.allows(&docs.join("..").join("outside.md")));
+    }
+
+    #[test]
+    fn folder_named_with_dot_prefix_is_still_scanned() {
+        let (_t, root) = tmp();
+        let notes = root.join(".notes");
+        fs::create_dir_all(&notes).unwrap();
+        fs::write(notes.join("a.md"), "").unwrap();
+
+        let ws = Workspace::open(&notes).unwrap();
+        assert_eq!(ws.files, vec![notes.join("a.md")]);
+    }
+
+    #[test]
+    fn build_tree_merges_case_variants_and_sorts_dirs_first() {
+        let root = PathBuf::from("root");
+        let files = vec![
+            root.join("Zeta.md"),
+            root.join("alpha.md"),
+            root.join("Docs").join("b.md"),
+            root.join("docs").join("A.md"),
+            root.join("beta").join("x").join("y.md"),
+            root.join("beta").join("z.md"),
+        ];
+        let tree = build_tree(&root, &files);
+
+        let names: Vec<&str> = tree.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["beta", "Docs", "alpha.md", "Zeta.md"]);
+        let docs: Vec<&str> = tree[1].children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(docs, ["A.md", "b.md"]);
+        let beta: Vec<&str> = tree[0].children.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(beta, ["x", "z.md"], "nested directory comes before files");
+    }
+
+    #[test]
+    fn single_file_ignores_non_markdown_links_and_follows_directory_index() {
+        let (_t, root) = tmp();
+        let docs = root.join("docs");
+        fs::create_dir_all(docs.join("guide")).unwrap();
+        fs::write(docs.join("start.md"), "[img](pic.png) [txt](notes.txt) [dir](guide/) [gone](none.md)").unwrap();
+        fs::write(docs.join("guide").join("README.md"), "").unwrap();
+        fs::write(docs.join("pic.png"), "").unwrap();
+        fs::write(docs.join("notes.txt"), "").unwrap();
+
+        let ws = Workspace::open(&docs.join("start.md")).unwrap();
+        assert_eq!(ws.files, vec![docs.join("guide").join("README.md"), docs.join("start.md")]);
     }
 }
