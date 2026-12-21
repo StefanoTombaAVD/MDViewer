@@ -40,6 +40,9 @@
     check: ["M5 12.5l4.5 4.5L19 7.5"],
     upload: ["M12 15V4.5", "M7.5 9L12 4.5 16.5 9", "M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"],
     keyboard: [rect(2.5, 6, 19, 12, 2), "M6.5 10h.01", "M10 10h.01", "M13.5 10h.01", "M17 10h.01", "M8 14h8"],
+    "zoom-in": [circle(10.5, 10.5, 6.5), "M20 20l-4.8-4.8", "M7.8 10.5h5.4", "M10.5 7.8v5.4"],
+    "zoom-out": [circle(10.5, 10.5, 6.5), "M20 20l-4.8-4.8", "M7.8 10.5h5.4"],
+    expand: ["M14 4h6v6", "M20 4l-6.5 6.5", "M10 20H4v-6", "M4 20l6.5-6.5"],
   } satisfies Record<string, string[]>;
 
   export type IconName = keyof typeof ICONS;

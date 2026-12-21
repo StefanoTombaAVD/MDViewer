@@ -1,7 +1,17 @@
+<script lang="ts" module>
+  import cytoscape from "cytoscape";
+  import fcose from "cytoscape-fcose";
+  import dagre from "cytoscape-dagre";
+
+  cytoscape.use(fcose);
+  cytoscape.use(dagre);
+</script>
+
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import cytoscape, { type Core, type ElementsDefinition, type NodeSingular, type StylesheetJson } from "cytoscape";
+  import type { Core, ElementsDefinition, NodeSingular, StylesheetJson } from "cytoscape";
   import type { Graph, GraphEdge } from "../lib/api";
+  import { groupByFolder } from "../lib/folders";
   import { samePath } from "../lib/paths";
   import Icon from "./Icon.svelte";
 
@@ -17,7 +27,14 @@
   let cy: Core | undefined;
   let depth = $state<"all" | "1" | "2" | "3">("all");
   let direction = $state<"out" | "in">("out");
+  const GROUP_FOLDERS_KEY = "mdviewer.groupFolders";
+  let groupFolders = $state(localStorage.getItem(GROUP_FOLDERS_KEY) !== "false");
   let stats = $state({ nodes: 0, edges: 0 });
+
+  function toggleGroupFolders() {
+    groupFolders = !groupFolders;
+    localStorage.setItem(GROUP_FOLDERS_KEY, String(groupFolders));
+  }
   let palette: Record<string, string> = {};
   const PALETTE_TOKENS = ["fg", "fg-muted", "fg-subtle", "border", "border-strong", "accent", "accent-fg", "accent-text", "accent-tint", "bg", "bg-elevated", "graph-outside", "font-ui"];
 
@@ -187,6 +204,32 @@
       },
       { selector: "node:active", style: { "overlay-color": accent, "overlay-opacity": 0.12, "overlay-padding": 5 } },
       { selector: "node.hover-neighbour", style: { "border-color": accent, "border-opacity": 1, "border-width": 2.5 } },
+      {
+        selector: "node.folder",
+        style: {
+          shape: "round-rectangle",
+          "corner-radius": 10,
+          padding: "18px",
+          "background-color": surface,
+          "background-opacity": 0.6,
+          "border-color": cssColor("border-strong", "#c5cad3"),
+          "border-style": "dashed",
+          "border-width": 1.5,
+          "border-opacity": 1,
+          color: muted,
+          "font-size": 11,
+          "font-weight": 600,
+          "font-style": "normal",
+          "text-valign": "top",
+          "text-halign": "center",
+          "text-margin-y": -3,
+          "text-max-width": "240px",
+          "text-background-opacity": 0,
+          "compound-sizing-wrt-labels": "include",
+          "overlay-opacity": 0,
+          "underlay-opacity": 0,
+        },
+      },
       { selector: "node.dimmed", style: { opacity: 0.18 } },
       {
         selector: "edge",
@@ -227,7 +270,20 @@
     }
     for (const node of elements.nodes) {
       node.data.deg = degree.get(node.data.id ?? "") ?? 0;
-      if (currentPath && samePath(node.data.id ?? "", currentPath)) node.classes = "current";
+      node.classes = currentPath && samePath(node.data.id ?? "", currentPath) ? "doc current" : "doc";
+    }
+    let grouped = false;
+    if (groupFolders) {
+      const { folders, parentOf } = groupByFolder(elements.nodes.map((node) => node.data as { id: string; rel: string; kind: string }));
+      for (const node of elements.nodes) {
+        const parent = parentOf.get(node.data.id ?? "");
+        if (parent) node.data.parent = parent;
+      }
+      // Folder boxes go first so that compound parents exist before their children.
+      elements.nodes.unshift(
+        ...folders.map((folder) => ({ data: { id: folder.id, label: folder.label, rel: folder.path, kind: "folder", parent: folder.parent, deg: 0 }, classes: "folder" }))
+      );
+      grouped = folders.length > 0;
     }
     cy = cytoscape({
       container: host,
@@ -241,29 +297,44 @@
     });
     // Roots are passed as a collection: selector strings break on Windows paths with backslashes.
     const roots = cy.nodes(".current");
-    cy.layout({
-      name: mode === "tree" ? "breadthfirst" : "cose",
-      ...(mode === "tree"
-        ? { directed: true, roots: roots.nonempty() ? roots : undefined, spacingFactor: 1.1 }
-        : { animate: false, nodeRepulsion: () => 400000, idealEdgeLength: () => 90, edgeElasticity: () => 100, gravity: 40, numIter: 2000 }),
-      nodeDimensionsIncludeLabels: true,
-      fit: true,
-      padding: 48,
-    } as cytoscape.LayoutOptions).run();
+    const layout = grouped
+      ? mode === "tree"
+        ? { name: "dagre", rankDir: "TB", nodeSep: 28, rankSep: 64, edgeSep: 12 }
+        : {
+            name: "fcose",
+            animate: false,
+            quality: "proof",
+            randomize: true,
+            nodeRepulsion: () => 9000,
+            idealEdgeLength: () => 90,
+            edgeElasticity: () => 0.3,
+            nestingFactor: 0.4,
+            gravity: 0.3,
+            gravityCompound: 1.2,
+            numIter: 2500,
+            tile: true,
+            tilingPaddingVertical: 18,
+            tilingPaddingHorizontal: 18,
+          }
+      : mode === "tree"
+        ? { name: "breadthfirst", directed: true, roots: roots.nonempty() ? roots : undefined, spacingFactor: 1.1 }
+        : { name: "cose", animate: false, nodeRepulsion: () => 400000, idealEdgeLength: () => 90, edgeElasticity: () => 100, gravity: 40, numIter: 2000 };
+    cy.layout({ ...layout, nodeDimensionsIncludeLabels: true, fit: true, padding: 48 } as cytoscape.LayoutOptions).run();
     cy.maxZoom(3);
-    stats = { nodes: cy.nodes().length, edges: cy.edges().length };
-    cy.on("tap", "node", (event) => {
+    const docs = cy.nodes(".doc");
+    stats = { nodes: docs.length, edges: cy.edges().length };
+    cy.on("tap", "node.doc", (event) => {
       const path = event.target.id();
       const node = graph.nodes.find((candidate) => samePath(candidate.id, path));
       if (node && node.kind !== "missing") onopen(path);
     });
-    cy.on("mouseover", "node", (event) => {
+    cy.on("mouseover", "node.doc", (event) => {
       const neighbourhood = event.target.closedNeighborhood();
-      cy!.elements().addClass("dimmed");
+      cy!.elements().not(".folder").addClass("dimmed");
       neighbourhood.removeClass("dimmed").addClass("hover-neighbour");
       host.style.cursor = event.target.data("kind") === "missing" ? "not-allowed" : "pointer";
     });
-    cy.on("mouseout", "node", () => {
+    cy.on("mouseout", "node.doc", () => {
       cy?.elements().removeClass("dimmed hover-neighbour");
       host.style.cursor = "";
     });
@@ -280,6 +351,7 @@
     void mode;
     void depth;
     void direction;
+    void groupFolders;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const readPalette = () => {
       const style = getComputedStyle(document.documentElement);
@@ -325,6 +397,14 @@
         </button>
       </div>
     {/if}
+    <button
+      class="btn toggle"
+      aria-pressed={groupFolders}
+      onclick={toggleGroupFolders}
+      title={groupFolders ? "Non raggruppare i file per cartella" : "Raggruppa i file per cartella"}
+    >
+      <Icon name="folder" size={15} />Cartelle
+    </button>
     <button class="btn" onclick={fit} disabled={stats.nodes === 0} title="Adatta il diagramma alla finestra">
       <Icon name="fit" size={15} />Adatta
     </button>
@@ -336,6 +416,9 @@
       <span class="legend-item"><i class="legend-dot file"></i>Documento</span>
       <span class="legend-item"><i class="legend-dot outside"></i>Esterno</span>
       <span class="legend-item"><i class="legend-dot missing"></i>Mancante</span>
+      {#if groupFolders}
+        <span class="legend-item"><i class="legend-dot folder"></i>Cartella</span>
+      {/if}
     </div>
   </div>
   <div class="relations-stage" bind:this={host}></div>
@@ -404,6 +487,8 @@
   .legend-dot.current { border-color: var(--accent); background: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft-strong); }
   .legend-dot.outside { border-color: var(--graph-outside); background: color-mix(in srgb, var(--graph-outside) 25%, transparent); }
   .legend-dot.missing { border-color: var(--fg-subtle); border-style: dashed; background: transparent; }
+  .legend-dot.folder { width: 12px; border-color: var(--border-strong); border-style: dashed; border-radius: 3px; background: var(--bg-elevated); }
+  .btn.toggle[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-tint); color: var(--accent-text); }
 
   .relations-stage {
     min-height: 0;

@@ -8,7 +8,11 @@ Visualizzatore ed editor desktop di file Markdown, realizzato con **Rust + Tauri
   Aprendo un singolo file vengono inclusi anche i file Markdown raggiungibili tramite i suoi collegamenti.
 - Modalità **Modifica**, **Anteprima** e **Affiancato** (editor e anteprima con scorrimento sincronizzato).
 - Rendering di diagrammi **Mermaid**, immagini locali, link standard e wiki-link (`[[nota]]`).
-- Vista **Relazioni** tra i file in modalità **Grafo** o **Albero** (collegamenti in uscita/in entrata).
+  I diagrammi si ingrandiscono in linea (pulsanti +/− o Ctrl+rotellina, trascinamento per spostarsi)
+  oppure a **schermo intero** con il pulsante *Espandi* o con doppio clic.
+- Vista **Relazioni** tra i file in modalità **Grafo** o **Albero** (collegamenti in uscita/in entrata),
+  con i file raggruppati in riquadri tratteggiati per **cartella** (interruttore *Cartelle*).
+- I file con fine riga Windows (CRLF) vengono salvati mantenendo il formato originale.
 - Pannello *Collegamenti* con link in uscita e backlink del file corrente.
 - Aggiornamento automatico quando i file cambiano su disco, tema chiaro/scuro automatico.
 
@@ -32,6 +36,12 @@ npm run tauri dev -- -- "C:\percorso\cartella"
 ```
 
 > `npm run dev` avvia solo il server web (Vite) senza la finestra desktop.
+
+### Risoluzione problemi
+
+- `failed to run 'cargo metadata' ... program not found`: Rust non è installato oppure `cargo` non è nel PATH.
+  Installa Rust (`winget install Rustlang.Rustup`), chiudi e riapri il terminale (o VS Code) e verifica con
+  `cargo -V` prima di rilanciare `npm run tauri dev`.
 
 ## Build dell'installer
 

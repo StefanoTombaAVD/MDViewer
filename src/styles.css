@@ -541,6 +541,7 @@ kbd, .kbd {
 
 /* Mermaid diagrams */
 .mermaid-block {
+  position: relative;
   display: flex;
   justify-content: center;
   overflow-x: auto;
@@ -550,6 +551,41 @@ kbd, .kbd {
   background: var(--bg-elevated);
   box-shadow: var(--shadow-xs);
 }
+.mermaid-block.rendered { display: block; overflow: hidden; }
+.mermaid-viewport { overflow: hidden; }
+.mermaid-viewport.is-transformed { cursor: grab; touch-action: none; }
+.mermaid-viewport.is-panning { cursor: grabbing; user-select: none; }
+.mermaid-canvas { display: flex; justify-content: center; }
+.mermaid-tools {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: var(--shadow-sm);
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+.mermaid-block:hover .mermaid-tools,
+.mermaid-tools:focus-within { opacity: 1; }
+.mermaid-tools button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.mermaid-tools button:hover { background: var(--bg-hover); color: var(--fg); }
+.mermaid-tools button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
 .mermaid-block:not(.rendered):not(.error) {
   min-height: 120px;
   color: transparent;
@@ -559,7 +595,7 @@ kbd, .kbd {
     var(--bg-elevated);
   animation: md-shimmer 1.4s linear infinite;
 }
-.mermaid-block svg { max-width: 100%; height: auto; }
+.mermaid-canvas svg { max-width: 100%; height: auto; }
 .mermaid-block.error {
   display: block;
   padding: 14px 16px;
