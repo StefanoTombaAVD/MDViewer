@@ -101,8 +101,6 @@
       ? {
           shape: "round-rectangle",
           "corner-radius": 8,
-          width: "data(w)",
-          height: 32,
           "text-valign": "center",
           "text-halign": "center",
           "text-max-width": "190px",
@@ -110,8 +108,6 @@
         }
       : {
           shape: "ellipse",
-          width: "data(size)",
-          height: "data(size)",
           "text-valign": "bottom",
           "text-halign": "center",
           "text-margin-y": 6,
@@ -147,6 +143,8 @@
           ...nodeTransition,
         },
       },
+      // Only documents carry sizes: folder boxes are sized from their children.
+      { selector: "node.doc", style: tree ? { width: "data(w)", height: 32 } : { width: "data(size)", height: "data(size)" } },
       {
         selector: 'node[kind = "outside"]',
         style: { "background-color": outside, "background-opacity": 0.16, "border-color": outside, "border-opacity": 1, color: tree ? outside : fg },
