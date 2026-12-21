@@ -484,8 +484,6 @@
         void (workspace?.files.some((candidate) => samePath(candidate, path))
           ? openFile(path)
           : openRelation(path))}
-      onopenfile={chooseFile}
-      onopenfolder={chooseFolder}
     />
     <button
       class="sidebar-resizer"
