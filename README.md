@@ -56,6 +56,20 @@ npm run tauri build
 
 Gli installer vengono generati in `src-tauri\target\release\bundle\`.
 
+## Rilasci automatici
+
+- **Test** (`.github/workflows/test.yml`) viene eseguito su ogni pull request verso `main` o `master`.
+- **Release** (`.github/workflows/release.yml`) parte quando la pull request viene unita: riesegue i test e, solo se
+  passano, pubblica gli installer Windows (`.exe` e `.msi`) in una nuova release GitHub.
+
+| Merge su | Release            | Esempio       |
+| -------- | ------------------ | ------------- |
+| `main`   | release candidate  | `v0.1.0-rc.1` |
+| `master` | stabile            | `v0.1.0`      |
+
+Il numero di rc aumenta da solo. Dopo una stabile, la versione successiva incrementa la patch (`0.1.1-rc.1`).
+Per passare a una nuova minor o major, aumenta `version` in `src-tauri/tauri.conf.json`.
+
 ## Test e controlli
 
 ```powershell

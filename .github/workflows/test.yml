@@ -1,0 +1,44 @@
+name: Test
+
+on:
+  pull_request:
+    branches: [main, master]
+  # Called by release.yml, so that a release is only built when the tests pass.
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Type-check
+        run: npm run check
+
+      - name: Frontend tests
+        run: npm test
+
+      # The Rust crate embeds dist, so it has to exist before cargo runs.
+      - name: Build frontend
+        run: npm run build
+
+      - name: Backend tests
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml

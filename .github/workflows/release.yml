@@ -1,0 +1,74 @@
+name: Release
+
+# Merging a pull request pushes to its target branch:
+# main publishes a release candidate, master a stable release.
+on:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Release
+    needs: test
+    # Creating the branch is also a push, but not a merge.
+    if: ${{ !github.event.created }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write
+    env:
+      CHANNEL: ${{ github.ref_name == 'master' && 'stable' || 'rc' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # The version is computed from the existing tags.
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Compute version
+        id: version
+        shell: bash
+        run: node scripts/next-version.mjs "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      - name: Build installers
+        shell: pwsh
+        env:
+          TAURI_CONFIG_OVERRIDE: ${{ steps.version.outputs.tauri_config }}
+        run: |
+          $config = Join-Path $env:RUNNER_TEMP 'tauri-release.json'
+          Set-Content -Path $config -Value $env:TAURI_CONFIG_OVERRIDE
+          npm run tauri build -- --config $config
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+        run: |
+          $bundle = 'src-tauri/target/release/bundle'
+          $installers = @(Get-ChildItem "$bundle/nsis/*.exe", "$bundle/msi/*.msi")
+          if ($installers.Count -ne 2) {
+            throw "Expected one .exe and one .msi, found: $($installers.Name -join ', ')"
+          }
+          $options = @('--target', $env:GITHUB_SHA, '--title', "MDViewer $env:VERSION", '--generate-notes')
+          if ($env:PREVIOUS_TAG) { $options += '--notes-start-tag', $env:PREVIOUS_TAG }
+          $options += if ($env:CHANNEL -eq 'stable') { '--latest' } else { '--prerelease' }
+          gh release create $env:TAG $installers.FullName @options
