@@ -8,8 +8,11 @@
   import { openUrl } from "@tauri-apps/plugin-opener";
   import type { Graph, WorkspaceInfo } from "./lib/api";
   import { api, errorMessage } from "./lib/api";
-  import { hasScheme, relativePath, samePath } from "./lib/paths";
+  import { dirname, hasScheme, relativePath, samePath } from "./lib/paths";
+  import { addRecent, loadRecents, removeRecent, saveRecents, type RecentItem } from "./lib/recents";
+  import { shortcut, shortcutKeys } from "./lib/shortcuts";
   import { detectEol, fromLf, toLf, type Eol } from "./lib/text";
+  import FileMenu from "./components/FileMenu.svelte";
   import Editor from "./components/Editor.svelte";
   import Preview from "./components/Preview.svelte";
   import Sidebar from "./components/Sidebar.svelte";
@@ -51,6 +54,7 @@
   );
   let crumbs = $derived(currentRelative ? currentRelative.split("/") : []);
   let dragActive = $state(false);
+  let recents = $state<RecentItem[]>(loadRecents());
 
   function notify(text: string, kind: "notice" | "error" = "notice") {
     clearTimeout(toastTimer);
@@ -107,10 +111,20 @@
     );
   }
 
-  async function openWorkspacePath(path: string, skipConfirmation = false) {
-    if (!skipConfirmation && !(await confirmDiscard())) return;
+  function updateRecents(items: RecentItem[]) {
+    recents = items;
+    saveRecents(items);
+  }
+
+  /** Returns whether the workspace was opened, even if loading its content failed afterwards. */
+  async function openWorkspacePath(path: string, skipConfirmation = false): Promise<boolean> {
+    if (!skipConfirmation && !(await confirmDiscard())) return false;
+    let opened = false;
     try {
       const info = await api.openWorkspace(path);
+      opened = true;
+      // For single files `root` is the common folder of the linked files, not the file itself.
+      updateRecents(addRecent(recents, { path: info.entry ?? info.root, kind: info.kind, name: info.name }));
       workspace = info;
       loadDocument(null, null);
       const entry = preferredEntry(info);
@@ -120,6 +134,17 @@
     } catch (e) {
       notify(errorMessage(e), "error");
     }
+    return opened;
+  }
+
+  async function openRecent(item: RecentItem) {
+    if (!(await confirmDiscard())) return;
+    if (await openWorkspacePath(item.path, true)) return;
+    const remove = await ask(`Impossibile aprire "${item.path}". Vuoi rimuoverlo dai recenti?`, {
+      title: "Elemento non disponibile",
+      kind: "warning",
+    });
+    if (remove) updateRecents(removeRecent(recents, item.path));
   }
 
   async function chooseFile() {
@@ -330,6 +355,7 @@
     let unlistenClose: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenChanged: (() => void) | undefined;
+    let unlistenOpen: (() => void) | undefined;
 
     windowHandle
       .onCloseRequested(async (event) => {
@@ -354,25 +380,32 @@
       refreshTimer = setTimeout(() => void handleExternalChange(event.payload), 300);
     }).then((stop) => (unlistenChanged = stop));
 
-    void (async () => {
+    const openPending = async () => {
       try {
-        const initial = await api.initialPath();
-        if (initial) await openWorkspacePath(initial, true);
+        const path = await api.takePendingPath();
+        if (path) await openWorkspacePath(path);
       } catch (e) {
         notify(errorMessage(e), "error");
       }
-    })();
+    };
+    // Checked only once listening, so that a request arriving in between is not lost.
+    listen("open-requested", () => void openPending())
+      .then((stop) => (unlistenOpen = stop))
+      .finally(() => void openPending());
 
     return () => {
       window.removeEventListener("keydown", onKeydown);
       unlistenClose?.();
       unlistenDrop?.();
       unlistenChanged?.();
+      unlistenOpen?.();
       clearTimeout(refreshTimer);
       clearTimeout(toastTimer);
     };
   });
 </script>
+
+{#snippet keys(names: string[])}{#each shortcutKeys(...names) as key}<kbd>{key}</kbd>{/each}{/snippet}
 
 <div class="app-shell">
   <header class="app-toolbar">
@@ -380,15 +413,14 @@
       <div class="brand" title="MDViewer">
         <Logo size={22} />
       </div>
-      <div class="toolbar-group file-actions">
-        <button class="btn btn-ghost" onclick={chooseFile} title="Apri file (Ctrl+O)" aria-label="Apri file">
-          <Icon name="file" />
-          <span class="btn-label">Apri file</span>
-        </button>
-        <button class="btn btn-ghost" onclick={chooseFolder} title="Apri cartella (Ctrl+Maiusc+O)" aria-label="Apri cartella">
-          <Icon name="folder-open" />
-          <span class="btn-label">Apri cartella</span>
-        </button>
+      <div class="toolbar-group">
+        <FileMenu
+          {recents}
+          onopenfile={() => void chooseFile()}
+          onopenfolder={() => void chooseFolder()}
+          onopenrecent={(item) => void openRecent(item)}
+          onclearrecents={() => updateRecents([])}
+        />
         <button class="btn btn-ghost btn-icon" onclick={refresh} disabled={!workspace} title="Aggiorna area di lavoro" aria-label="Aggiorna area di lavoro">
           <Icon name="refresh" />
         </button>
@@ -422,7 +454,7 @@
           <button
             aria-pressed={mode === item.id}
             onclick={() => setMode(item.id)}
-            title={`${item.label} (Ctrl+${item.key})`}
+            title={`${item.label} (${shortcut("Mod", String(item.key))})`}
             aria-label={item.label}
           >
             <Icon name={item.icon} size={15} />
@@ -435,7 +467,7 @@
           <button
             aria-pressed={mode === item.id}
             onclick={() => setMode(item.id)}
-            title={`${item.label} (Ctrl+${item.key})`}
+            title={`${item.label} (${shortcut("Mod", String(item.key))})`}
             aria-label={item.label}
           >
             <Icon name={item.icon} size={15} />
@@ -444,7 +476,7 @@
         {/each}
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
-      <button class="btn btn-primary save-button" onclick={save} disabled={!dirty} title="Salva (Ctrl+S)" aria-label="Salva">
+      <button class="btn btn-primary save-button" onclick={save} disabled={!dirty} title={`Salva (${shortcut("Mod", "S")})`} aria-label="Salva">
         <Icon name="save" size={15} />
         <span class="btn-label">Salva</span>
       </button>
@@ -461,8 +493,6 @@
         void (workspace?.files.some((candidate) => samePath(candidate, path))
           ? openFile(path)
           : openRelation(path))}
-      onopenfile={chooseFile}
-      onopenfolder={chooseFolder}
     />
     <button
       class="sidebar-resizer"
@@ -525,15 +555,31 @@
                 Apri file
               </button>
             </div>
+            {#if recents.length}
+              <section class="welcome-recents" aria-labelledby="welcome-recents-title">
+                <h2 id="welcome-recents-title"><Icon name="clock" size={14} />Recenti</h2>
+                <ul>
+                  {#each recents.slice(0, 5) as item (item.path)}
+                    <li>
+                      <button class="recent-item" title={item.path} onclick={() => void openRecent(item)}>
+                        <Icon name={item.kind === "folder" ? "folder" : "file-text"} />
+                        <span class="recent-name">{item.name}</span>
+                        <span class="recent-path">{dirname(item.path)}</span>
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              </section>
+            {/if}
             <div class="drop-hint">
               <Icon name="upload" size={18} />
               <span>Trascina qui un file o una cartella</span>
             </div>
             <dl class="shortcuts">
-              <div><dt>Apri file</dt><dd><kbd>Ctrl</kbd><kbd>O</kbd></dd></div>
-              <div><dt>Apri cartella</dt><dd><kbd>Ctrl</kbd><kbd>Maiusc</kbd><kbd>O</kbd></dd></div>
-              <div><dt>Salva</dt><dd><kbd>Ctrl</kbd><kbd>S</kbd></dd></div>
-              <div><dt>Cambia modalità</dt><dd><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>5</kbd></dd></div>
+              <div><dt>Apri file</dt><dd>{@render keys(["Mod", "O"])}</dd></div>
+              <div><dt>Apri cartella</dt><dd>{@render keys(["Mod", "Shift", "O"])}</dd></div>
+              <div><dt>Salva</dt><dd>{@render keys(["Mod", "S"])}</dd></div>
+              <div><dt>Cambia modalità</dt><dd>{@render keys(["Mod", "1"])}–<kbd>5</kbd></dd></div>
             </dl>
           </div>
         </div>
@@ -614,10 +660,6 @@
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 22%, transparent);
   }
 
-  @media (max-width: 1240px) {
-    .file-actions .btn-label { display: none; }
-    .file-actions .btn { width: var(--control-h); padding: 0; }
-  }
   @media (max-width: 1020px) {
     .segmented .btn-label { display: none; }
     .segmented button { padding: 0 8px; }
@@ -669,6 +711,7 @@
   /* Empty states */
   .main-empty-state {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     height: 100%;
     padding: var(--space-6);
@@ -701,6 +744,38 @@
   .welcome-lead { max-width: 340px; margin: 8px 0 0; color: var(--fg-muted); font-size: var(--text-base); line-height: 1.55; }
   .empty-actions { display: flex; justify-content: center; gap: var(--space-2); margin-top: var(--space-5); }
   .empty-actions .btn-primary :global(svg) { color: currentColor; }
+  .welcome-recents { width: 100%; margin-top: var(--space-5); text-align: left; }
+  .welcome-recents h2 {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 4px;
+    padding: 0 10px;
+    color: var(--fg-muted);
+    font-size: var(--text-xs);
+    font-weight: 600;
+  }
+  .welcome-recents ul { margin: 0; padding: 0; list-style: none; }
+  .recent-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--fg);
+    font-size: var(--text-sm);
+    text-align: left;
+    transition: background-color var(--duration) var(--ease);
+  }
+  .recent-item:hover { background: var(--bg-hover); }
+  .recent-item :global(svg) { color: var(--fg-muted); }
+  .recent-name, .recent-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .recent-name { flex: 0 1 auto; max-width: 60%; font-weight: 500; }
+  .recent-path { flex: 1 1 0; min-width: 0; color: var(--fg-subtle); font-size: var(--text-xs); text-align: right; }
   .drop-hint {
     display: flex;
     align-items: center;

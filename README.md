@@ -6,6 +6,9 @@ Visualizzatore ed editor desktop di file Markdown, realizzato con **Rust + Tauri
 
 - Apertura di un **singolo file** o di una **cartella**: i file disponibili sono elencati nella barra laterale sinistra.
   Aprendo un singolo file vengono inclusi anche i file Markdown raggiungibili tramite i suoi collegamenti.
+- Menu **☰** nella barra degli strumenti con *Apri file* (Ctrl+O), *Apri cartella* (Ctrl+Maiusc+O) e il
+  sottomenu **Apri recenti** con gli ultimi 10 file o cartelle, proposti anche nella schermata di benvenuto.
+  Su macOS le scorciatoie usano Cmd al posto di Ctrl.
 - Modalità **Modifica**, **Anteprima** e **Affiancato** (editor e anteprima con scorrimento sincronizzato).
 - Rendering di diagrammi **Mermaid**, immagini locali, link standard e wiki-link (`[[nota]]`).
   I diagrammi si ingrandiscono in linea (pulsanti +/− o Ctrl+rotellina, trascinamento per spostarsi)
@@ -53,6 +56,25 @@ npm run tauri build
 ```
 
 Gli installer vengono generati in `src-tauri\target\release\bundle\`.
+
+## Rilasci automatici
+
+- **Test** (`.github/workflows/test.yml`) viene eseguito, su Windows e macOS, per ogni pull request verso `main` o
+  `master`.
+- **Release** (`.github/workflows/release.yml`) parte quando la pull request viene unita: riesegue i test e, solo se
+  passano, pubblica in una nuova release GitHub gli installer per Windows (`.exe` e `.msi`) e macOS (`.dmg`
+  universale, per Apple Silicon e Intel).
+
+| Merge su | Release            | Esempio       |
+| -------- | ------------------ | ------------- |
+| `main`   | release candidate  | `v0.1.0-rc.1` |
+| `master` | stabile            | `v0.1.0`      |
+
+Il numero di rc aumenta da solo. Dopo una stabile, la versione successiva incrementa la patch (`0.1.1-rc.1`).
+Per passare a una nuova minor o major, aumenta `version` in `src-tauri/tauri.conf.json`.
+
+> L'app per macOS non è notarizzata da Apple: al primo avvio viene bloccata. Per aprirla vai in *Impostazioni di
+> Sistema → Privacy e sicurezza* e scegli *Apri comunque*.
 
 ## Test e controlli
 

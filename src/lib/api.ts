@@ -45,7 +45,7 @@ export type ResolvedLink =
   | { status: "other" };
 
 export const api = {
-  initialPath: () => invoke<string | null>("initial_path"),
+  takePendingPath: () => invoke<string | null>("take_pending_path"),
   openWorkspace: (path: string) => invoke<WorkspaceInfo>("open_workspace", { path }),
   refreshWorkspace: () => invoke<WorkspaceInfo>("refresh_workspace"),
   readFile: (path: string) => invoke<string>("read_file", { path }),

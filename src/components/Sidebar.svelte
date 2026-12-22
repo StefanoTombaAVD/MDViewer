@@ -10,11 +10,9 @@
     currentPath: string | null;
     dirtyPath: string | null;
     onopen: (path: string) => void;
-    onopenfile: () => void;
-    onopenfolder: () => void;
   }
 
-  let { workspace, graph, currentPath, dirtyPath, onopen, onopenfile, onopenfolder }: Props = $props();
+  let { workspace, graph, currentPath, dirtyPath, onopen }: Props = $props();
   let filter = $state("");
   let expanded = $state<Record<string, boolean>>({});
   let connectionsOpen = $state(true);
@@ -153,12 +151,7 @@
     <div class="sidebar-empty-workspace">
       <span class="empty-glyph"><Icon name="folder" size={22} strokeWidth={1.5} /></span>
       <strong>Nessuna area di lavoro</strong>
-      <p>Apri un documento o una cartella Markdown.</p>
-      <div class="empty-buttons">
-        <button class="btn" onclick={onopenfile} title="Apri file (Ctrl+O)"><Icon name="file" size={15} />Apri file</button>
-        <button class="btn" onclick={onopenfolder} title="Apri cartella (Ctrl+Maiusc+O)"><Icon name="folder-open" size={15} />Apri cartella</button>
-      </div>
-      <p class="drop-note"><Icon name="upload" size={14} />Trascina qui un file o una cartella</p>
+      <p>I file compariranno qui.</p>
     </div>
   {/if}
 </aside>
@@ -363,15 +356,5 @@
     border-radius: var(--radius-lg);
     background: var(--bg-elevated);
     color: var(--fg-muted);
-  }
-  .empty-buttons { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 200px; margin-top: 12px; }
-  .empty-buttons .btn { width: 100%; justify-content: flex-start; }
-  .sidebar-empty-workspace .drop-note {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 14px;
-    color: var(--fg-subtle);
-    font-size: var(--text-xs);
   }
 </style>
