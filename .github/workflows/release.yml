@@ -57,7 +57,7 @@ jobs:
             os: windows-latest
             bundle: src-tauri/target/release/bundle
           - name: macos
-            os: macos-latest
+            os: macos-15-intel # See test.yml.
             # A single app for both Apple Silicon and Intel.
             rust-targets: aarch64-apple-darwin x86_64-apple-darwin
             args: --target universal-apple-darwin
