@@ -18,7 +18,8 @@ use workspace::{Workspace, WorkspaceInfo, WorkspaceKind};
 struct AppState {
     workspace: Mutex<Option<Workspace>>,
     watcher: Mutex<Option<Debouncer<RecommendedWatcher>>>,
-    initial_path: Mutex<Option<PathBuf>>,
+    /// File or folder the system asked to open, until the frontend takes it.
+    pending_path: Mutex<Option<PathBuf>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -93,8 +94,8 @@ fn activate(app: &AppHandle, state: &AppState, ws: Workspace, restart_watcher: b
 }
 
 #[tauri::command]
-fn initial_path(state: State<'_, AppState>) -> Option<String> {
-    lock(&state.initial_path).take().map(|p| path_string(&p))
+fn take_pending_path(state: State<'_, AppState>) -> Option<String> {
+    lock(&state.pending_path).take().map(|p| path_string(&p))
 }
 
 #[tauri::command]
@@ -162,6 +163,19 @@ fn resolve_link(state: State<'_, AppState>, from: String, href: String, wiki: bo
     })
 }
 
+/// macOS passes the files opened from the Finder as an event instead of an argument.
+/// The event can precede the frontend, which therefore also checks the path when it starts.
+#[cfg(target_os = "macos")]
+fn open_requested(app: &AppHandle, urls: &[tauri::Url]) {
+    let Some(path) = urls.iter().find_map(|url| url.to_file_path().ok()) else { return };
+    *lock(&app.state::<AppState>().pending_path) = Some(path);
+    let _ = app.emit("open-requested", ());
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let initial = std::env::args_os()
@@ -172,9 +186,9 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .manage(AppState { initial_path: Mutex::new(initial), ..Default::default() })
+        .manage(AppState { pending_path: Mutex::new(initial), ..Default::default() })
         .invoke_handler(tauri::generate_handler![
-            initial_path,
+            take_pending_path,
             open_workspace,
             refresh_workspace,
             read_file,
@@ -182,6 +196,12 @@ pub fn run() {
             link_graph,
             resolve_link
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running MDViewer");
+        .build(tauri::generate_context!())
+        .expect("error while running MDViewer")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = _event {
+                open_requested(_app, &urls);
+            }
+        });
 }

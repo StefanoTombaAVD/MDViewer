@@ -10,6 +10,7 @@
   import { api, errorMessage } from "./lib/api";
   import { dirname, hasScheme, relativePath, samePath } from "./lib/paths";
   import { addRecent, loadRecents, removeRecent, saveRecents, type RecentItem } from "./lib/recents";
+  import { shortcut, shortcutKeys } from "./lib/shortcuts";
   import { detectEol, fromLf, toLf, type Eol } from "./lib/text";
   import FileMenu from "./components/FileMenu.svelte";
   import Editor from "./components/Editor.svelte";
@@ -354,6 +355,7 @@
     let unlistenClose: (() => void) | undefined;
     let unlistenDrop: (() => void) | undefined;
     let unlistenChanged: (() => void) | undefined;
+    let unlistenOpen: (() => void) | undefined;
 
     windowHandle
       .onCloseRequested(async (event) => {
@@ -378,25 +380,32 @@
       refreshTimer = setTimeout(() => void handleExternalChange(event.payload), 300);
     }).then((stop) => (unlistenChanged = stop));
 
-    void (async () => {
+    const openPending = async () => {
       try {
-        const initial = await api.initialPath();
-        if (initial) await openWorkspacePath(initial, true);
+        const path = await api.takePendingPath();
+        if (path) await openWorkspacePath(path);
       } catch (e) {
         notify(errorMessage(e), "error");
       }
-    })();
+    };
+    // Checked only once listening, so that a request arriving in between is not lost.
+    listen("open-requested", () => void openPending())
+      .then((stop) => (unlistenOpen = stop))
+      .finally(() => void openPending());
 
     return () => {
       window.removeEventListener("keydown", onKeydown);
       unlistenClose?.();
       unlistenDrop?.();
       unlistenChanged?.();
+      unlistenOpen?.();
       clearTimeout(refreshTimer);
       clearTimeout(toastTimer);
     };
   });
 </script>
+
+{#snippet keys(names: string[])}{#each shortcutKeys(...names) as key}<kbd>{key}</kbd>{/each}{/snippet}
 
 <div class="app-shell">
   <header class="app-toolbar">
@@ -445,7 +454,7 @@
           <button
             aria-pressed={mode === item.id}
             onclick={() => setMode(item.id)}
-            title={`${item.label} (Ctrl+${item.key})`}
+            title={`${item.label} (${shortcut("Mod", String(item.key))})`}
             aria-label={item.label}
           >
             <Icon name={item.icon} size={15} />
@@ -458,7 +467,7 @@
           <button
             aria-pressed={mode === item.id}
             onclick={() => setMode(item.id)}
-            title={`${item.label} (Ctrl+${item.key})`}
+            title={`${item.label} (${shortcut("Mod", String(item.key))})`}
             aria-label={item.label}
           >
             <Icon name={item.icon} size={15} />
@@ -467,7 +476,7 @@
         {/each}
       </div>
       <span class="toolbar-divider" aria-hidden="true"></span>
-      <button class="btn btn-primary save-button" onclick={save} disabled={!dirty} title="Salva (Ctrl+S)" aria-label="Salva">
+      <button class="btn btn-primary save-button" onclick={save} disabled={!dirty} title={`Salva (${shortcut("Mod", "S")})`} aria-label="Salva">
         <Icon name="save" size={15} />
         <span class="btn-label">Salva</span>
       </button>
@@ -567,10 +576,10 @@
               <span>Trascina qui un file o una cartella</span>
             </div>
             <dl class="shortcuts">
-              <div><dt>Apri file</dt><dd><kbd>Ctrl</kbd><kbd>O</kbd></dd></div>
-              <div><dt>Apri cartella</dt><dd><kbd>Ctrl</kbd><kbd>Maiusc</kbd><kbd>O</kbd></dd></div>
-              <div><dt>Salva</dt><dd><kbd>Ctrl</kbd><kbd>S</kbd></dd></div>
-              <div><dt>Cambia modalità</dt><dd><kbd>Ctrl</kbd><kbd>1</kbd>–<kbd>5</kbd></dd></div>
+              <div><dt>Apri file</dt><dd>{@render keys(["Mod", "O"])}</dd></div>
+              <div><dt>Apri cartella</dt><dd>{@render keys(["Mod", "Shift", "O"])}</dd></div>
+              <div><dt>Salva</dt><dd>{@render keys(["Mod", "S"])}</dd></div>
+              <div><dt>Cambia modalità</dt><dd>{@render keys(["Mod", "1"])}–<kbd>5</kbd></dd></div>
             </dl>
           </div>
         </div>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { dirname } from "../lib/paths";
   import type { RecentItem } from "../lib/recents";
+  import { shortcut } from "../lib/shortcuts";
   import Icon from "./Icon.svelte";
 
   interface Props {
@@ -141,12 +142,12 @@
   <button class="menu-item" role="menuitem" tabindex="-1" onclick={() => run(onopenfile)}>
     <Icon name="file" />
     <span class="menu-label">Apri file…</span>
-    <span class="menu-shortcut">Ctrl+O</span>
+    <span class="menu-shortcut">{shortcut("Mod", "O")}</span>
   </button>
   <button class="menu-item" role="menuitem" tabindex="-1" onclick={() => run(onopenfolder)}>
     <Icon name="folder-open" />
     <span class="menu-label">Apri cartella…</span>
-    <span class="menu-shortcut">Ctrl+Maiusc+O</span>
+    <span class="menu-shortcut">{shortcut("Mod", "Shift", "O")}</span>
   </button>
   <button
     bind:this={recentsButton}

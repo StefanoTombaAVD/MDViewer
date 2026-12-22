@@ -4,6 +4,7 @@
   import { mermaidSource, renderMermaidBlocks } from "../lib/mermaid";
   import { createPanZoom, IDENTITY, type PanZoom } from "../lib/panzoom";
   import { dirname, hasScheme, resolvePath } from "../lib/paths";
+  import { shortcut } from "../lib/shortcuts";
   import { ICONS, type IconName } from "./Icon.svelte";
   import MermaidViewer from "./MermaidViewer.svelte";
 
@@ -27,8 +28,8 @@
   let expandedSource = $state<string | null>(null);
 
   const MERMAID_TOOLS: { action: string; icon: IconName; label: string }[] = [
-    { action: "zoom-out", icon: "zoom-out", label: "Riduci (Ctrl+rotella)" },
-    { action: "zoom-in", icon: "zoom-in", label: "Ingrandisci (Ctrl+rotella)" },
+    { action: "zoom-out", icon: "zoom-out", label: `Riduci (${shortcut("Mod")}+rotella)` },
+    { action: "zoom-in", icon: "zoom-in", label: `Ingrandisci (${shortcut("Mod")}+rotella)` },
     { action: "reset", icon: "fit", label: "Reimposta zoom" },
     { action: "expand", icon: "expand", label: "Espandi a tutto schermo (doppio clic)" },
   ];
