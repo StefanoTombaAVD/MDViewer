@@ -17,17 +17,18 @@ jobs:
   test:
     uses: ./.github/workflows/test.yml
 
-  release:
-    name: Release
+  version:
+    name: Compute version
     needs: test
     # Creating the branch is also a push, but not a merge.
     if: ${{ !github.event.created }}
-    runs-on: windows-latest
-    timeout-minutes: 90
-    permissions:
-      contents: write
-    env:
-      CHANNEL: ${{ github.ref_name == 'master' && 'stable' || 'rc' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
+      tauri_config: ${{ steps.version.outputs.tauri_config }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -37,38 +38,97 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+
+      - id: version
+        shell: bash
+        env:
+          CHANNEL: ${{ github.ref_name == 'master' && 'stable' || 'rc' }}
+        run: node scripts/next-version.mjs "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            bundle: src-tauri/target/release/bundle
+          - name: macos
+            os: macos-latest
+            # A single app for both Apple Silicon and Intel.
+            rust-targets: aarch64-apple-darwin x86_64-apple-darwin
+            args: --target universal-apple-darwin
+            bundle: src-tauri/target/universal-apple-darwin/release/bundle
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
           cache: npm
 
-      - name: Compute version
-        id: version
-        shell: bash
-        run: node scripts/next-version.mjs "$CHANNEL" | tee -a "$GITHUB_OUTPUT"
+      - name: Add Rust targets
+        if: ${{ matrix.rust-targets }}
+        run: rustup target add ${{ matrix.rust-targets }}
 
       - run: npm ci
 
       - name: Build installers
-        shell: pwsh
+        shell: bash
         env:
-          TAURI_CONFIG_OVERRIDE: ${{ steps.version.outputs.tauri_config }}
+          TAURI_CONFIG_OVERRIDE: ${{ needs.version.outputs.tauri_config }}
         run: |
-          $config = Join-Path $env:RUNNER_TEMP 'tauri-release.json'
-          Set-Content -Path $config -Value $env:TAURI_CONFIG_OVERRIDE
-          npm run tauri build -- --config $config
+          printf '%s' "$TAURI_CONFIG_OVERRIDE" > "$RUNNER_TEMP/tauri-release.json"
+          npm run tauri build -- --config "$RUNNER_TEMP/tauri-release.json" ${{ matrix.args }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ matrix.name }}
+          path: |
+            ${{ matrix.bundle }}/nsis/*.exe
+            ${{ matrix.bundle }}/msi/*.msi
+            ${{ matrix.bundle }}/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 5
+
+  publish:
+    name: Publish release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: installers
 
       - name: Publish release
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
-          TAG: ${{ steps.version.outputs.tag }}
-          PREVIOUS_TAG: ${{ steps.version.outputs.previous_tag }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TAG: ${{ needs.version.outputs.tag }}
+          PREVIOUS_TAG: ${{ needs.version.outputs.previous_tag }}
         run: |
-          $bundle = 'src-tauri/target/release/bundle'
-          $installers = @(Get-ChildItem "$bundle/nsis/*.exe", "$bundle/msi/*.msi")
-          if ($installers.Count -ne 2) {
-            throw "Expected one .exe and one .msi, found: $($installers.Name -join ', ')"
-          }
-          $options = @('--target', $env:GITHUB_SHA, '--title', "MDViewer $env:VERSION", '--generate-notes')
-          if ($env:PREVIOUS_TAG) { $options += '--notes-start-tag', $env:PREVIOUS_TAG }
-          $options += if ($env:CHANNEL -eq 'stable') { '--latest' } else { '--prerelease' }
-          gh release create $env:TAG $installers.FullName @options
+          installers=()
+          for extension in exe msi dmg; do
+            mapfile -t found < <(find installers -type f -name "*.$extension")
+            if [ "${#found[@]}" -ne 1 ]; then
+              echo "::error::Expected one .$extension installer, found ${#found[@]}"
+              exit 1
+            fi
+            installers+=("${found[0]}")
+          done
+
+          options=(--target "$GITHUB_SHA" --title "MDViewer $VERSION" --generate-notes)
+          if [ -n "$PREVIOUS_TAG" ]; then options+=(--notes-start-tag "$PREVIOUS_TAG"); fi
+          if [ "$GITHUB_REF_NAME" = master ]; then options+=(--latest); else options+=(--prerelease); fi
+          gh release create "$TAG" "${installers[@]}" "${options[@]}"
